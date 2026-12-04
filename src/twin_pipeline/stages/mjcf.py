@@ -10,11 +10,13 @@ from __future__ import annotations
 from .. import checks
 from ..mjcf import BuildError
 from ..result import StageResult
+from ..spec import PROVENANCE
 from ..stage import Stage, StageContext
 
 COLLISION_MODES = ("none", "mesh", "convex_hull", "convex_decomposition")
 ACTUATOR_TYPES = ("position", "velocity", "motor", "none")
-ACTUATOR_KEYS = ("type", "kp", "kv")
+ACTUATOR_VALUES = ("kp", "kv")  # the gains, each with a provenance (source or sources.<gain>)
+ACTUATOR_KEYS = ("type",) + ACTUATOR_VALUES + ("source", "sources", "note")
 # per type: gains that must be given, gains that must not be (kv on a position actuator is optional damping)
 ACTUATOR_GAINS = {"position": (("kp",), ()), "velocity": (("kv",), ("kp",)), "motor": ((), ("kp", "kv")), "none": ((), ("kp", "kv"))}
 
@@ -58,9 +60,12 @@ def _validate_actuator(where, value) -> list[str]:
     if "type" not in value:
         return errors + [f"{where}.type: required; expected one of {', '.join(ACTUATOR_TYPES)}"]
     errors += checks.choice(f"{where}.type", value["type"], ACTUATOR_TYPES)
-    for key in ("kp", "kv"):
+    for key in ACTUATOR_VALUES:
         if key in value:
             errors += checks.number(f"{where}.{key}", value[key], low=0)
+    errors += checks.provenance(where, value, [key for key in ACTUATOR_VALUES if key in value], PROVENANCE, what="actuator")
+    if "note" in value:
+        errors += checks.string(f"{where}.note", value["note"])
     needed, unused = ACTUATOR_GAINS.get(value["type"], ((), ()))
     for key in needed:
         if key not in value:

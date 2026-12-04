@@ -17,11 +17,11 @@ collision:
   links:
     base_link: none       # a base shell's hull would swallow the arm, so the base does not collide
     hand_link: mesh       # the URDF's collision primitive as it is
-actuators:
-  default: {type: position, kp: 20.0, kv: 1.0}
+actuators:                # gains carry a provenance like the joint values below; a motor has none
+  default: {type: position, kp: 20.0, kv: 1.0, source: assumed, note: demo value}
   joints:
-    elbow_joint: {type: position, kp: 40.0, kv: 2.0}
-    wrist_joint: {type: velocity, kv: 0.5}
+    elbow_joint: {type: position, kp: 40.0, kv: 2.0, source: assumed, note: demo value}
+    wrist_joint: {type: velocity, kv: 0.5, source: assumed, note: demo value}
     gripper_joint: {type: motor}
 
 # --- robot facts that are not in the CAD; every value says where it comes from ---

@@ -8,7 +8,7 @@ from html import escape
 from pathlib import Path
 from urllib.parse import quote
 
-from .collect import ReportData, StageRow
+from .collect import ReportData, StageRow, is_assumed
 
 STATUS_LABELS = {"succeeded": "succeeded", "failed": "failed", "error": "error", "needs_review": "needs review",
                  "skipped": "skipped", "not_run": "not run", "running": "this page", "incomplete": "incomplete",
@@ -151,8 +151,7 @@ def _attention(data: ReportData) -> str:
     not_run = [row.name for row in data.stages if row.status == "not_run"]
     if stopped and not_run:
         items.append(f'<li>{_badge("not_run")} the run stopped at <b>{_e(stopped)}</b>; not run: {_e(", ".join(not_run))}</li>')
-    assumed = sum(1 for row in data.overrides if row["source"] in ("assumed", "unspecified"))
-    assumed += sum(1 for row in data.assumptions if row["source"] in ("assumed", "unspecified"))
+    assumed = sum(1 for row in data.overrides + data.gains + data.assumptions if is_assumed(row))
     if assumed:
         items.append(f'<li><span class="badge warn">assumed</span> {assumed} value(s) and assumption(s) are still assumed: see <a href="#provenance">provenance</a></li>')
     if not items:
@@ -205,6 +204,32 @@ def _smoke(data: ReportData) -> str:
     return f'<h2>Smoke test</h2><div class="panel"><p>{check_line}</p>{info}{table}{contact_text}</div>'
 
 
+def _pill(source: str) -> str:
+    tone = "warn" if source in ("assumed", "unspecified") else "good" if source in ("measured", "calibrated") else "muted"
+    return f'<span class="badge {tone}">{_e(source)}</span>'
+
+
+def _gains(data: ReportData) -> str:
+    """Actuator gains, once per twin.yaml entry; the default says which joints use it."""
+    if not data.gains:
+        return ""
+    rows, classes = [], []
+    for row in data.gains:
+        if row["entry"] == "default":
+            joints = row["joints"]
+            used = ("joints not known (no URDF)" if joints is None else
+                    f"used by {', '.join(joints)}" if joints else "used by no joint: every joint has its own entry")
+            name = f'<b>default</b><br><span class="sub">{_e(used)}</span>'
+        else:
+            name = f"<b>{_e(row['entry'])}</b>"
+        rows.append([name, _e(row["type"]), _e(row["field"]), f'<span class="num">{_value(row["value"])}</span>',
+                     _pill(row["source"]), _e(row.get("note"))])
+        classes.append("assumed" if is_assumed(row) else "")
+    return ("<h3>Actuator gains set in twin.yaml</h3>"
+            '<p class="sub">Per entry of <code>actuators</code>: <code>default</code> drives every joint without an entry of its own.</p>'
+            '<div class="panel">' + _table(["actuator", "type", "gain", "twin.yaml", "source", "note"], rows, classes) + "</div>")
+
+
 def _provenance(data: ReportData) -> str:
     parts = ['<h2 id="provenance">Provenance</h2>',
              '<p class="sub">Every value twin.yaml adds to the CAD, with where it comes from. '
@@ -213,7 +238,7 @@ def _provenance(data: ReportData) -> str:
         rows, classes = [], []
         for row in data.overrides:
             source = row["source"]
-            pill = f'<span class="badge {"warn" if source in ("assumed", "unspecified") else "good" if source in ("measured", "calibrated") else "muted"}">{_e(source)}</span>'
+            pill = _pill(source)
             rows.append([f"<b>{_e(row['joint'])}</b>", _e(row["field"]), f'<span class="num">{_value(row["value"])}</span>',
                          f'<span class="num">{_value(row["urdf"])}</span>', pill, _e(row.get("note"))])
             classes.append("assumed" if source in ("assumed", "unspecified") else "")
@@ -221,11 +246,12 @@ def _provenance(data: ReportData) -> str:
                      _table(["joint", "field", "twin.yaml", "URDF", "source", "note"], rows, classes) + "</div>")
     else:
         parts.append('<p>twin.yaml overrides no joint values.</p>')
+    parts.append(_gains(data))
     if data.assumptions:
         rows, classes = [], []
         for row in data.assumptions:
             source = row["source"]
-            pill = f'<span class="badge {"warn" if source in ("assumed", "unspecified") else "good" if source in ("measured", "calibrated") else "muted"}">{_e(source)}</span>'
+            pill = _pill(source)
             rows.append([f"<code>{_e(row['id'])}</code>", _e(row["text"]), _value(row.get("value")), pill, _e(row.get("note"))])
             classes.append("assumed" if source in ("assumed", "unspecified") else "")
         parts.append("<h3>Assumptions</h3><div class=\"panel\">" + _table(["id", "assumption", "value", "source", "note"], rows, classes) + "</div>")
@@ -274,15 +300,15 @@ def render(data: ReportData) -> str:
            and not (row.status == "skipped" and row.result is not None and row.result.applicable is False)]
     passed = sum(1 for row in ran if row.result is not None and row.result.passed)
     review = sum(len(row.result.review) for row in ran if row.result is not None and not row.result.passed)
-    assumed = sum(1 for row in data.overrides if row["source"] in ("assumed", "unspecified"))
-    assumptions = sum(1 for row in data.assumptions if row["source"] in ("assumed", "unspecified"))
+    assumed = sum(1 for row in data.overrides + data.gains if is_assumed(row))
+    assumptions = sum(1 for row in data.assumptions if is_assumed(row))
     status_note = ("<p class=\"sub\">Status as of the report stage; run.json has the final one.</p>" if data.provisional else "")
     env = " · ".join(f"{_e(k)} {_e(v)}" for k, v in data.environment.items())
     when = _e(data.started_at) + (f" → {_e(data.finished_at)}" if data.finished_at else "")
     sha = _e((data.spec_sha256 or "")[:12])
     cards = "".join(f'<div class="card"><b>{value}</b><span>{_e(label)}</span></div>' for value, label in (
         (f"{passed}/{len(ran)}", "applicable stages passed"), (review, "items for review"),
-        (assumed, "joint values still assumed"), (assumptions, "assumptions still assumed")))
+        (assumed, "joint values and gains still assumed"), (assumptions, "assumptions still assumed")))
     notes = "".join(f'<p class="sub">{_e(n)}</p>' for n in data.notes)
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
