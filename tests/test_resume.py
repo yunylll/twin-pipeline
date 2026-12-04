@@ -14,8 +14,8 @@ from twin_pipeline.spec import load_spec
 pytest.importorskip("mujoco")
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "arm_demo"
-STRONG = "default: {type: position, kp: 300.0, kv: 10.0}"
-WEAK = "default: {type: position, kp: 5.0, kv: 1.0}"
+STRONG = "default: {type: position, kp: 300.0, kv: 10.0,"
+WEAK = "default: {type: position, kp: 5.0, kv: 1.0,"
 
 
 def copy_example(tmp_path: Path, *, weak: bool = False) -> Path:
