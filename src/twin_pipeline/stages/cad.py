@@ -263,6 +263,7 @@ def detect(context: StageContext) -> StageResult:
     config_path = spec.resolve(cad["config"]) if cad.get("config") else None
     if config_path is not None and not config_path.is_file():
         return StageResult.failed("detect", "CONFIG_NOT_FOUND", f"cad.config: expected the export configuration at {config_path}; found none")
+    context.track(model, config_path)
     metrics = {"model": str(model), "model_sha256": sha256(model), "archive": str(archive_dir(spec)), "package": package_name(spec)}
     outputs, warnings = {}, []
     if config_path is not None:
@@ -380,6 +381,7 @@ def ingest(context: StageContext) -> StageResult:
         if key in validation:
             metrics[key] = validation[key]
     outputs = {"package": str(package), "urdf": str(urdf)}
+    context.track(urdf)
     try:
         problems = check_against_urdf(spec, read_urdf(urdf))
     except (OSError, ValueError) as error:

@@ -28,6 +28,10 @@ class StageResult:
     warnings: list[str] = field(default_factory=list)
     errors: list[dict] = field(default_factory=list)
     review: list[dict] = field(default_factory=list)
+    # files outside the run the stage read, {absolute path: sha256 or None if it was missing}; recorded with
+    # StageContext.track. A resumed run reuses a passed result only while these are unchanged. Optional:
+    # result.json files written before this field load with {}.
+    inputs: dict[str, str | None] = field(default_factory=dict)
     approved: bool = False
     approved_at: str | None = None
     started_at: str | None = None
