@@ -222,7 +222,7 @@ def test_collision_mesh_mode_on_a_split_mesh_warns(tmp_path):
 
 def test_actuator_none_and_missing_entries_add_nothing(tmp_path):
     def edit(data):
-        data["actuators"] = {"joints": {"elbow_joint": {"type": "position", "kp": 5.0}, "wrist_joint": {"type": "none"}}}
+        data["actuators"] = {"joints": {"elbow_joint": {"type": "position", "kp": 5.0, "source": "assumed"}, "wrist_joint": {"type": "none"}}}
     result = build(tmp_path, copy_example(tmp_path, edit=edit))
     model = mujoco.MjModel.from_xml_path(str(result.mjcf))
     assert model.nu == 1 and result.metrics["actuators"] == {"elbow_joint": "position"}

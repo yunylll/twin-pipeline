@@ -71,7 +71,7 @@ def test_parse_and_problems(tmp_path):
 def test_twin_yaml_may_not_pose_or_actuate_a_follower(tmp_path):
     def edit(data):
         data["home"]["finger2_joint"] = 0.01
-        data["actuators"]["joints"]["finger2_joint"] = {"type": "position", "kp": 10.0}
+        data["actuators"]["joints"]["finger2_joint"] = {"type": "position", "kp": 10.0, "source": "assumed"}
     with pytest.raises(SpecError) as caught:
         load_spec(make_twin(tmp_path, edit=edit))
     errors = " | ".join(caught.value.errors)

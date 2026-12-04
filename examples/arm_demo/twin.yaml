@@ -11,10 +11,10 @@ meshes:
   max_faces: 200000
 collision:
   default: none
-actuators:
-  default: {type: position, kp: 300.0, kv: 10.0}
+actuators:                # gains carry a provenance like the joint values below
+  default: {type: position, kp: 300.0, kv: 10.0, source: assumed, note: demo value}
   joints:
-    finger_joint: {type: position, kp: 200.0, kv: 5.0}
+    finger_joint: {type: position, kp: 200.0, kv: 5.0, source: assumed, note: demo value}
 
 # --- robot facts that are not in the CAD; every value says where it comes from ---
 joints:
