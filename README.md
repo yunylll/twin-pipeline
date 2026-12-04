@@ -1,6 +1,6 @@
 # twin-pipeline
 
-> **Status: pre-alpha.** The pipeline skeleton, the `twin.yaml` format and the stage contract are in place. The MuJoCo build, smoke checks, report and CAD stages are being written (see [docs/ROADMAP.md](docs/ROADMAP.md)).
+> **Status: pre-alpha (0.0.1).** The URDF-to-twin pipeline (`mjcf`, `smoke`, `report`) works end to end on any OS, and the CAD stages (`detect`, `export`, `ingest`) work on Windows through `solidworks-urdf-tool`. Next up: a ROS 2 package stage and system identification (see [docs/ROADMAP.md](docs/ROADMAP.md)).
 
 A config-driven pipeline that turns a validated URDF into a tested MuJoCo digital twin:
 
@@ -22,6 +22,8 @@ python -m venv .venv
 .venv/bin/twin run examples/arm_demo/twin.yaml
 .venv/bin/python -m pytest
 ```
+
+There is also a generated-mesh example at [examples/mesh_arm/twin.yaml](examples/mesh_arm/twin.yaml). Install with `-e ".[dev,sim,decomp]"` to include `coacd` for `convex_decomposition` collision mode.
 
 `twin run` exits 0 when every stage succeeded, 1 on a failure, 2 when a stage needs review and 3 when the run is incomplete (a stage that should have run was skipped).
 

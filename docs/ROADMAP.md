@@ -25,9 +25,6 @@ Shared files already set up so A and B do not need to touch them: `pyproject.tom
 
 ## Phase 2 — integration (in progress)
 
-Done: `stages/cad.py` (detect / export / ingest) on solidworks-urdf-tool's CLI, with its `--publish-to` doing the archiving; offline tests against a fake tool (`tests/fake_sw_tool`).
-
-
-- `stages/cad.py`: `detect` (solidworks-urdf-tool `validate-config --model`, no SolidWorks start), `export` (`check` then export through the tool's Python API, reusing the prepared copy), `ingest` (copy the package into `cad.archive`, earlier exports to `history/`).
-- Run on real twins from a private repository that keeps their `twin.yaml`, CAD and calibration; nothing of them comes into this repository.
-- Then: ROS 2 package stage, system identification writing `calibrated` values back.
+- [x] `stages/cad.py` (`detect`, `export`, `ingest`) on `solidworks-urdf-tool`'s CLI, with `--publish-to` doing the archiving and offline tests against a fake tool (`tests/fake_sw_tool`).
+- [ ] Run on real twins from a private repository that keeps their `twin.yaml`, CAD and calibration; nothing of them comes into this repository.
+- [ ] ROS 2 package stage, system identification writing `calibrated` values back.
