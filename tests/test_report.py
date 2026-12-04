@@ -40,7 +40,8 @@ def test_report_on_the_default_pipeline_with_skipped_stages(tmp_path):
     run_dir = Path(summary["run_dir"])
     result = read_result(run_dir / "report" / "result.json")
     assert result.status == "succeeded" and result.outputs == {"html": "report/report.html"}
-    assert result.metrics["assumed_values"] == 2 and result.metrics["assumptions_assumed"] == 1
+    # elbow lower/upper and the demo's four gains (default kp, kv; finger_joint kp, kv)
+    assert result.metrics["assumed_values"] == 6 and result.metrics["assumptions_assumed"] == 1
     html = page_of(run_dir)
     assert_self_contained(html)
     assert "Demo arm" in html and "should have run" in html and "nothing to do for this twin" in html
@@ -123,7 +124,50 @@ def test_comparison_with_the_previous_run(tmp_path):
     assert Path(first["run_dir"]).name in section and "<b>changed</b>" in section
     assert "joints.elbow_joint.lower" in section and "(assumed)" in section and "(measured)" in section
     result = read_result(Path(second["run_dir"]) / "report" / "result.json")
-    assert result.metrics["previous_run"] == Path(first["run_dir"]).name and result.metrics["assumed_values"] == 0
+    assert result.metrics["previous_run"] == Path(first["run_dir"]).name and result.metrics["assumed_values"] == 4  # the demo gains
+
+
+def demo_copy(tmp_path, replace=()) -> Path:
+    """The demo twin.yaml in tmp_path with its URDF path made absolute and the given text replacements."""
+    twin = tmp_path / "twin.yaml"
+    text = EXAMPLE.read_text(encoding="utf-8").replace("urdf: urdf/arm_demo.urdf", f"urdf: {(EXAMPLE.parent / 'urdf' / 'arm_demo.urdf').as_posix()}")
+    for old, new in replace:
+        assert old in text, old
+        text = text.replace(old, new)
+    twin.write_text(text, encoding="utf-8")
+    return twin
+
+
+def test_actuator_gains_are_listed_with_their_provenance(tmp_path):
+    """Each actuators entry appears once; the default says which joints use it; assumed gains are highlighted and counted."""
+    twin = demo_copy(tmp_path, [("finger_joint: {type: position, kp: 200.0, kv: 5.0, source: assumed, note: demo value}",
+                                 "finger_joint: {type: position, kp: 200.0, kv: 5.0, source: assumed, sources: {kp: measured}, note: demo value}")])
+    summary = run_pipeline(load_spec(twin), runs_dir=tmp_path / "runs", stages=[REPORT])
+    html = page_of(summary["run_dir"])
+    section = html.split("Actuator gains set in twin.yaml", 1)[1].split("</table>", 1)[0]
+    rows = re.findall(r'<tr(?: class="(\w+)")?>(.*?)</tr>', section, re.S)[1:]  # skip the header row
+    flat = [(css, re.sub(r"<[^>]+>", " ", body)) for css, body in rows]
+    assert len(flat) == 4
+    default_kp = next(text for css, text in flat if "default" in text and " kp " in text)
+    assert "used by yaw_joint, pitch_joint, elbow_joint" in default_kp and "300" in default_kp and "assumed" in default_kp
+    assert [css for css, text in flat if "default" in text] == ["assumed", "assumed"]
+    finger = {(" kp " in text): (css, text) for css, text in flat if "finger_joint" in text}
+    assert finger[True][0] == "" and "measured" in finger[True][1]  # per-value source: not highlighted
+    assert finger[False][0] == "assumed" and "demo value" in finger[False][1]
+    result = read_result(Path(summary["run_dir"]) / "report" / "result.json")
+    assert result.metrics["assumed_values"] == 2 + 3  # elbow lower/upper, default kp/kv, finger kv
+
+
+def test_gain_changes_show_in_the_previous_run_comparison(tmp_path):
+    runs = tmp_path / "runs"
+    run_pipeline(load_spec(demo_copy(tmp_path)), runs_dir=runs, stages=[REPORT])
+    twin = demo_copy(tmp_path, [("default: {type: position, kp: 300.0, kv: 10.0, source: assumed",
+                                 "default: {type: position, kp: 250.0, kv: 10.0, source: calibrated")])
+    second = run_pipeline(load_spec(twin), runs_dir=runs, stages=[REPORT])
+    section = page_of(second["run_dir"]).split("Since the previous run", 1)[1]
+    assert "actuators.default.kp" in section and "300 (assumed)" in section and "250 (calibrated)" in section
+    assert "actuators.default.kv" in section and "10 (calibrated)" in section
+    assert "actuators.joints.finger_joint" not in section
 
 
 def test_report_escapes_twin_yaml_text(tmp_path):
