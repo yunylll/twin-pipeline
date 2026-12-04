@@ -13,10 +13,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import yaml
-
 from ..result import StageResult, read_result
-from ..spec import JOINT_VALUES, TwinSpec
+from ..spec import JOINT_VALUES, SpecError, TwinSpec, read_spec_yaml
 from ..urdf import UrdfModel, read_urdf
 
 URDF_ONLY_VALUES = ("effort", "velocity")  # actuator limits CAD does not know; flagged when twin.yaml does not set them
@@ -139,9 +137,9 @@ def compare(data: ReportData, previous_dir: Path) -> dict:
     old_spec = previous_dir / "twin.yaml"
     if old_spec.exists():
         try:
-            old_data = yaml.safe_load(old_spec.read_text(encoding="utf-8")) or {}
+            old_data = read_spec_yaml(old_spec) or {}
             old_overrides, _, old_assumptions = provenance(TwinSpec(old_spec, old_data), None)
-        except (OSError, yaml.YAMLError, AttributeError, TypeError):
+        except (SpecError, AttributeError, TypeError):
             old_overrides, old_assumptions = [], []
         before = _flat_provenance(old_overrides, old_assumptions)
         now = _flat_provenance([{**row, "urdf": None} for row in data.overrides], data.assumptions)
@@ -213,11 +211,11 @@ def from_run_dir(run_dir: Path, report_dir: Path | None = None, title: str | Non
     copy = run_dir / "twin.yaml"
     if copy.exists():
         try:
-            spec_data = yaml.safe_load(copy.read_text(encoding="utf-8")) or {}
+            spec_data = read_spec_yaml(copy) or {}
             # relative paths in twin.yaml are relative to the original file, not to the copy in the run
             original = Path(summary.get("spec_path") or copy)
             spec = TwinSpec(original if original.exists() else copy, spec_data)
-        except (OSError, yaml.YAMLError):
+        except SpecError:
             spec = None
     urdf_path = None
     ingest = next((row.result for row in rows if row.name == "ingest" and row.result is not None and row.result.passed), None)

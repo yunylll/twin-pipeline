@@ -45,32 +45,53 @@ class UrdfModel:
     joints: dict[str, UrdfJoint]
 
 
-def _float(element, attribute):
-    if element is None or element.get(attribute) is None:
-        return None
-    return float(element.get(attribute))
+def _float(element, attribute, where, *, default=None):
+    value = element.get(attribute) if element is not None else None
+    if value is None:
+        return default
+    try:
+        return float(value)
+    except ValueError as error:
+        raise ValueError(f"{where} <{element.tag}> {attribute}: expected a number, got {value!r}") from error
+
+
+def _link(joint, tag, where):
+    element = joint.find(tag)
+    if element is None:
+        raise ValueError(f'{where}: expected <{tag} link="...">, but <{tag}> is missing')
+    link = element.get("link")
+    if not link or not link.strip():
+        raise ValueError(f"{where} <{tag}>: expected a non-empty link attribute, got {link!r}")
+    return link
 
 
 def read_urdf(path: str | Path) -> UrdfModel:
-    root = ET.parse(path).getroot()
+    try:
+        root = ET.parse(path).getroot()
+    except (ET.ParseError, LookupError) as error:
+        raise ValueError(f"expected valid XML, got {error}") from error
     if root.tag != "robot":
-        raise ValueError(f"{path}: root element is <{root.tag}>, expected <robot>")
+        raise ValueError(f"root element: expected <robot>, got <{root.tag}>")
     links = tuple(link.get("name") for link in root.findall("link"))
     joints = {}
     for joint in root.findall("joint"):
+        name = joint.get("name")
+        where = f"URDF joint {name!r}"
         limit = joint.find("limit")
-        mimic = joint.find("mimic")
-        if mimic is not None:
-            mimic = Mimic(mimic.get("joint"), float(mimic.get("multiplier", 1.0)), float(mimic.get("offset", 0.0)))
+        mimic_element = joint.find("mimic")
+        mimic = None
+        if mimic_element is not None:
+            mimic = Mimic(mimic_element.get("joint"), _float(mimic_element, "multiplier", where, default=1.0),
+                          _float(mimic_element, "offset", where, default=0.0))
         item = UrdfJoint(
-            name=joint.get("name"),
+            name=name,
             type=joint.get("type"),
-            parent=joint.find("parent").get("link"),
-            child=joint.find("child").get("link"),
-            lower=_float(limit, "lower"),
-            upper=_float(limit, "upper"),
-            effort=_float(limit, "effort"),
-            velocity=_float(limit, "velocity"),
+            parent=_link(joint, "parent", where),
+            child=_link(joint, "child", where),
+            lower=_float(limit, "lower", where),
+            upper=_float(limit, "upper", where),
+            effort=_float(limit, "effort", where),
+            velocity=_float(limit, "velocity", where),
             mimic=mimic,
         )
         joints[item.name] = item

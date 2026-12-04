@@ -59,8 +59,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         summary = run_pipeline(spec, runs_dir=args.runs_dir, only=args.stages, resume=args.resume,
                                approve=args.approve, options=dict(args.option))
-    except ValueError as error:
-        print(f"twin run: {error}", file=sys.stderr)
+    except (ValueError, OSError) as error:
+        message = " ".join(str(error).splitlines())
+        print(f"twin run: {message}", file=sys.stderr)
         return 1
     print(json.dumps({key: summary[key] for key in ("robot", "status", "stopped_at", "run_dir", "stages")}, indent=2, ensure_ascii=False))
     return EXIT_CODES[summary["status"]]

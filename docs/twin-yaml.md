@@ -1,6 +1,6 @@
 # twin.yaml (schema_version 1)
 
-One file per robot. Relative paths are relative to the file. `twin validate <file>` checks it, and cross-checks it against the URDF when the URDF exists. Every error names the field, what was expected and what was found. Unknown keys are errors, so a typo never passes silently.
+One file per robot. Relative paths are relative to the file. `twin validate <file>` checks it, and cross-checks it against the URDF when the URDF exists. Every error names the field, what was expected and what was found. Unknown keys are errors, so a typo never passes silently. Duplicate keys are rejected at every level, and the error lists both line numbers.
 
 Example: [examples/arm_demo/twin.yaml](../examples/arm_demo/twin.yaml).
 
