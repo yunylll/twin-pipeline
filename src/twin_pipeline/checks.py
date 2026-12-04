@@ -60,3 +60,27 @@ def string(where: str, value: Any) -> list[str]:
 def choice(where: str, value: Any, options: Iterable[str]) -> list[str]:
     options = tuple(options)
     return [] if value in options else [f"{where}: expected one of {', '.join(options)}, got {show(value)}"]
+
+
+def provenance(where: str, entry: dict, given: Iterable[str], options: Iterable[str], *, what: str = "entry") -> list[str]:
+    """Every value in ``given`` needs a provenance: the entry's ``source``, or ``sources.<value>`` for that one value.
+
+    ``sources`` must be a mapping that names only values the entry sets; each source is one of ``options``.
+    ``what`` names the entry in messages (e.g. "joint": "names a value this joint does not set").
+    """
+    given, options = list(given), tuple(options)
+    errors = []
+    sources = entry.get("sources") or {}
+    if not isinstance(sources, dict):
+        errors += mapping(f"{where}.sources", sources)
+        sources = {}
+    for field, source in sources.items():
+        if field not in given:
+            errors.append(f"{where}.sources.{field}: names a value this {what} does not set (it sets: {', '.join(given) or 'nothing'})")
+        errors += choice(f"{where}.sources.{field}", source, options)
+    if "source" in entry:
+        errors += choice(f"{where}.source", entry["source"], options)
+    missing = [field for field in given if field not in sources and "source" not in entry]
+    if missing:
+        errors.append(f"{where}: {', '.join(missing)} need a provenance: add source ({' | '.join(options)}) or sources.<field>")
+    return errors

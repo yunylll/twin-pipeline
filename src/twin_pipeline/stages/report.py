@@ -27,9 +27,11 @@ def validate_report(where, value) -> list[str]:
 def run(context: StageContext) -> StageResult:
     from ..report import write_for_context
 
+    from ..report.collect import is_assumed
+
     path, data = write_for_context(context)
-    assumed = sum(1 for row in data.overrides if row["source"] in ("assumed", "unspecified"))
-    assumptions = sum(1 for row in data.assumptions if row["source"] in ("assumed", "unspecified"))
+    assumed = sum(1 for row in data.overrides + data.gains if is_assumed(row))  # joint values and actuator gains
+    assumptions = sum(1 for row in data.assumptions if is_assumed(row))
     metrics = {"stages_reported": len(data.stages) - 1, "assumed_values": assumed, "assumptions_assumed": assumptions,
                "urdf_values_without_provenance": len(data.urdf_values), "previous_run": data.previous["run"] if data.previous else None}
     return StageResult.succeeded("report", outputs={"html": context.rel(path)}, metrics=metrics, warnings=list(data.notes))

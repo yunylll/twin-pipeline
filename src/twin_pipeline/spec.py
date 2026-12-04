@@ -11,6 +11,7 @@ from __future__ import annotations
 import difflib
 import hashlib
 import re
+from collections.abc import Hashable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -34,7 +35,42 @@ class SpecError(ValueError):
     def __init__(self, path: Path | str, errors: list[str]):
         self.path = Path(path)
         self.errors = errors
-        super().__init__(f"{path}: {len(errors)} problem(s)\n" + "\n".join(f"  - {e}" for e in errors))
+        if len(errors) == 1:
+            message = f"{path}: {errors[0]}"
+        else:
+            message = f"{path}: {len(errors)} problem(s)\n" + "\n".join(f"  - {e}" for e in errors)
+        super().__init__(message)
+
+
+class _UniqueKeyLoader(yaml.SafeLoader):
+    def __init__(self, stream):
+        super().__init__(stream)
+        self._key_lines = {}
+
+    def compose_node(self, parent, index):
+        if isinstance(parent, yaml.MappingNode) and index is None:
+            # Use the occurrence's line, even when an alias points to an earlier node.
+            self._key_lines.setdefault(parent, []).append(self.peek_event().start_mark.line + 1)
+        return super().compose_node(parent, index)
+
+    def flatten_mapping(self, node):
+        # Check the original entries once, before YAML merges introduce intentional overrides.
+        seen = {}
+        for (key_node, _), line in zip(node.value, self._key_lines.pop(node, ())):
+            label = key_node.value
+            if key_node.tag == "tag:yaml.org,2002:merge":
+                key = (key_node.tag, label)  # Distinguish the merge from a quoted '<<'.
+            elif key_node.tag == "tag:yaml.org,2002:value":
+                key = label
+            else:
+                key = label = self.construct_object(key_node)
+            if not isinstance(key, Hashable):
+                continue  # The safe loader reports unhashable keys.
+            if key in seen:
+                name = label if isinstance(label, str) and label.isidentifier() else repr(label)
+                raise yaml.YAMLError(f"{name}: key given twice (lines {seen[key]} and {line}); the second would silently replace the first")
+            seen[key] = line
+        super().flatten_mapping(node)
 
 
 @dataclass(frozen=True)
@@ -247,23 +283,48 @@ def check_against_urdf(spec: TwinSpec, urdf: UrdfModel) -> list[str]:
     return errors
 
 
+def read_spec_yaml(path: Path) -> Any:
+    """Read a twin YAML file, including run copies whose schema may be older."""
+    try:
+        if path.is_dir():
+            raise SpecError(path, ["expected a YAML file, got a directory"])
+        return yaml.load(path.read_text(encoding="utf-8"), Loader=_UniqueKeyLoader)
+    except FileNotFoundError as error:
+        raise SpecError(path, ["expected a YAML file, but it was not found"]) from error
+    except UnicodeDecodeError as error:
+        raise SpecError(path, [f"expected UTF-8 text, got invalid UTF-8 at byte {error.start}"]) from error
+    except OSError as error:
+        raise SpecError(path, [f"could not read YAML file: {error.strerror or error}"]) from error
+    except yaml.YAMLError as error:
+        raise SpecError(path, [f"not valid YAML: {error}"]) from error
+
+
 def load_spec(path: str | Path, *, check_urdf: bool = True) -> TwinSpec:
     """Read and validate twin.yaml. Raises SpecError listing every problem found.
 
     With check_urdf, the spec is also cross-checked against its URDF when that file exists already
     (a URDF that a cad section will export later is not required yet).
     """
-    path = Path(path).resolve()
+    path = Path(path)
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except yaml.YAMLError as error:
-        raise SpecError(path, [f"not valid YAML: {error}"]) from error
+        path = path.resolve()
+    except OSError as error:
+        raise SpecError(path, [f"could not resolve YAML file: {error.strerror or error}"]) from error
+    data = read_spec_yaml(path)
     errors = validate_data(data)
     if errors:
         raise SpecError(path, errors)
     spec = TwinSpec(path, data)
-    if check_urdf and spec.urdf_path is not None and spec.urdf_path.exists():
-        errors = check_against_urdf(spec, read_urdf(spec.urdf_path))
+    if check_urdf and "urdf" in data:
+        urdf_path = data["urdf"]
+        try:
+            urdf_path = spec.resolve(urdf_path)
+            urdf = read_urdf(urdf_path)
+        except FileNotFoundError:
+            return spec
+        except (OSError, ValueError) as error:
+            raise SpecError(path, [f"urdf: {urdf_path}: {error}"]) from error
+        errors = check_against_urdf(spec, urdf)
         if errors:
             raise SpecError(path, errors)
     return spec

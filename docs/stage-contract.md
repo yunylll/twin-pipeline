@@ -21,6 +21,7 @@ A stage is a `Stage(name, run, description, always=False)` in `src/twin_pipeline
 - `output(stage, key)` — a file an earlier stage of this run produced, or `None` if that stage did not pass
 - `urdf()` — the URDF to use: `ingest`'s output, else `twin.yaml`'s `urdf`
 - `rel(path)` — how to store a path in `outputs` (relative to the run when inside it)
+- `track(*paths)` — record files outside the run that the stage read (hashed when called; files inside the run and `None` are ignored, a missing file is recorded as `null`). The runner copies them into the result's `inputs`; a resumed run reuses the result only while they are unchanged. Track every file whose content decides the result (the URDF, meshes, CAD files), not the run's own files: the stage that wrote those tracks its own inputs
 - `options` — `key=value` pairs from `twin run --option`
 
 ## result.json
@@ -38,6 +39,7 @@ A stage is a `Stage(name, run, description, always=False)` in `src/twin_pipeline
   "warnings": [],
   "errors": [],
   "review": [],
+  "inputs": {"/path/to/twin/urdf/robot.urdf": "<sha256>", "/path/to/twin/meshes/base.stl": "<sha256>"},
   "approved": false,
   "approved_at": null,
   "started_at": "...", "finished_at": "...", "duration_seconds": 0.4
@@ -54,6 +56,8 @@ A stage is a `Stage(name, run, description, always=False)` in `src/twin_pipeline
 
 `passed` is set by the runner only: true for `succeeded`, and for `needs_review` after `--approve`.
 
+`inputs` is `{absolute path: sha256}` of the files outside the run the stage read (`null` for one that was missing), filled from `context.track`. It is optional: a result.json written before it existed loads with `{}` and is reused on resume as before. Which stages record what: `detect` the CAD model and `cad.config`; `ingest` the archived URDF; `mjcf` the URDF and every mesh file it references; `smoke` the URDF it compares against (its MJCF is inside the run, covered by `mjcf`). `export` records nothing: it acts on detect's decision, so a changed model re-runs detect and everything after it.
+
 Use the factories: `StageResult.succeeded/failed/skipped/needs_review(...)`.
 
 ## Outputs each stage provides
@@ -67,7 +71,7 @@ Downstream stages depend on these keys; changing one is a contract change (updat
 | `ingest` | `package`, `urdf`, `preview_*` | the archived package; `context.urdf()` prefers it. twin.yaml is cross-checked against this URDF (`SPEC_URDF_MISMATCH`). After a new export: `needs_review` with the preview renders, approve with `--resume <run> --approve ingest`; a reused export passes. metrics: `job_id`, `new_export`, `links`, `joints`, `total_mass_kg` |
 | `mjcf` | `mjcf`, `assets` | `mjcf/model.xml`, loads with `MjModel.from_xml_path` and can be moved together with `assets/` (`meshdir="assets"`); `assets` is that folder, always present. Actuators and the `home` keyframe are named after joints, fixed frames are bodies and sites named after their links. metrics: `nbody`, `njnt`, `nu`, `ngeom`, `nmesh`, `nmeshface`, `nkey`, `nsite`, `visual_geoms`, `collision_geoms`, `mesh_files`, `meshes_split`, `mesh_parts`, `meshes_converted`, `max_faces`, `gravity`, `collision_links` (links per mode), `actuators` ({joint: type}), `fixed_frames`, `neq`, `mimic` ({follower: {leader, multiplier, offset}}) |
 | `smoke` | `smoke` | `smoke/smoke.json`: settings, model sizes, per joint the effective limits, how it is driven, home value, each sweep target with the position reached, error and actuator force, the settle numbers, and `checks` = `{load, model, home, sweep, settle}` each `passed` / `failed` / `review` / `not run`. Written for every status except skipped. metrics: `sweep_targets`, `sweep_reached`, `sweep_max_error_rad`, `sweep_max_error_m`, `joints_without_actuator`, `home_contacts`, `settle_max_angular_speed`, `mimic_checks`, `mimic_followed`, `mimic_max_error_rad`, `mimic_max_error_m`, ... |
-| `report` | `html` | `report/report.html`: one self-contained page (inline CSS, no scripts, no network requests). metrics: `assumed_values`, `assumptions_assumed`, `urdf_values_without_provenance`, `previous_run` |
+| `report` | `html` | `report/report.html`: one self-contained page (inline CSS, no scripts, no network requests). metrics: `assumed_values` (joint values and actuator gains), `assumptions_assumed`, `urdf_values_without_provenance`, `previous_run` |
 
 ### smoke
 
@@ -83,7 +87,7 @@ Reads `mjcf`; skipped (applicable) when there is none or MuJoCo is not installed
 
 ### report
 
-The page shows the run status, each stage's status, reason, warnings, errors, review items, metrics and outputs (relative links), the smoke numbers per joint, the provenance tables (every joint value set in twin.yaml with its source, every assumption, effort/velocity the URDF gives without a provenance; `assumed` rows highlighted) and the differences from the previous run of the same robot in the same runs folder (stage statuses, metrics, twin.yaml values and their sources).
+The page shows the run status, each stage's status, reason, warnings, errors, review items, metrics and outputs (relative links), the smoke numbers per joint, the provenance tables (every joint value and actuator gain set in twin.yaml with its source, the default actuator once with the joints that use it, every assumption, effort/velocity the URDF gives without a provenance; `assumed` rows highlighted) and the differences from the previous run of the same robot in the same runs folder (stage statuses, metrics, twin.yaml values and their sources).
 
 The report stage is declared `always=True`: it runs even after a failed or unapproved stage stopped the run, and sees the results of the stages that ran. Its run status is marked as provisional because run.json is written after it. To redraw the page of any run from disk, use `python -m twin_pipeline.report <run folder> [--out page.html]` (default `<run>/report/report.html`; no result.json is written).
 
@@ -93,4 +97,12 @@ The report stage is declared `always=True`: it runs even after a failed or unapp
 
 ## Resume and approve
 
-`twin run twin.yaml --resume <run_dir> [--approve <stage>]` keeps every stage that passed until the first one that did not, approves the named `needs_review` stages, and re-runs from there; once a stage re-runs, every later stage re-runs too. Resume is refused if `twin.yaml` changed since the run started. `--approve` is only accepted with `--resume`, so a stage can only be approved after its review items were written.
+`twin run twin.yaml --resume <run_dir> [--approve <stage>]` continues an existing run. Resume is refused if `twin.yaml` changed since the run started. Before anything runs, every stage is planned in order:
+
+- **reused** (`"reused": true` in run.json) when it passed, or was skipped as not applicable (`applicable: false`, e.g. the CAD stages of a twin without a `cad` section), and no earlier stage re-runs or was approved, and every file in its `inputs` still has the recorded sha256;
+- **approved** when it is named in `--approve`: its result gets `passed`, `approved` and `approved_at` and is kept;
+- **re-run** otherwise, from the first stage that cannot be reused; once a stage re-runs or is approved, every later stage re-runs too (an approval changes what later stages see). Each re-run stage's entry in run.json carries `rerun_reason`: `no result in the resumed run`, `it was failed in the resumed run`, `it was needs_review in the resumed run and is not approved`, `input changed since it ran: <path>`, `<stage> re-runs` or `<stage> was approved`.
+
+`--approve` is only accepted with `--resume`, so a stage can only be approved after its review items were written, and it is refused (an error, exit 1, nothing runs and nothing is written) unless the stage will really be approved: it must have a result in that run with status `needs_review`, be in `--stages` when that is given, its inputs must be unchanged, and no earlier stage may re-run. When an earlier stage re-runs, the stage would produce new review items; resume without `--approve`, then approve the new result. Naming a stage that was approved before is accepted and keeps it.
+
+A result.json of a stage that run.json lists as `not_run` (left from an earlier invocation, before an upstream stage ran again, e.g. outside `--stages`) is not reused.

@@ -136,3 +136,99 @@ def test_cli(tmp_path, capsys):
     out = json.loads(capsys.readouterr().out)
     assert out["status"] == "succeeded"
     assert main(["stages"]) == 0
+
+
+def test_not_applicable_skip_is_kept_on_resume_and_approve_applies(spec, tmp_path):
+    log = []
+    stages = [fake("cad", "skipped", log, applicable=False), fake("a", "succeeded", log), fake("b", "needs_review", log),
+              fake("c", "succeeded", log)]
+    first = run_pipeline(spec, runs_dir=tmp_path, stages=stages)
+    assert first["status"] == "needs_review" and log == ["cad", "a", "b"]
+    second = run_pipeline(spec, resume=Path(first["run_dir"]), stages=stages, approve=["b"])
+    assert log == ["cad", "a", "b", "c"] and second["status"] == "succeeded"
+    rows = {row["name"]: row for row in second["stages"]}
+    assert rows["cad"]["reused"] and rows["a"]["reused"] and rows["b"]["approved"]
+    assert rows["c"]["rerun_reason"] == "b was approved"
+
+
+def test_approve_that_cannot_be_honoured_is_refused_up_front(spec, tmp_path):
+    log = []
+    stages = [fake("a", "failed", log), fake("b", "needs_review", log), fake("c", "needs_review", log)]
+    first = run_pipeline(spec, runs_dir=tmp_path, stages=stages)
+    run_dir = Path(first["run_dir"])
+    with pytest.raises(ValueError, match="--approve b: it has no result in the resumed run"):
+        run_pipeline(spec, resume=run_dir, stages=stages, approve=["b"])
+    with pytest.raises(ValueError, match="--approve a: it was failed in the resumed run, not needs_review"):
+        run_pipeline(spec, resume=run_dir, stages=stages, approve=["a"])
+    assert log == ["a"]  # nothing ran on a refused request
+
+    stages = [fake("a", "succeeded", log), fake("b", "needs_review", log), fake("c", "needs_review", log)]
+    second = run_pipeline(spec, resume=run_dir, stages=stages)  # a re-runs, b ends in review again
+    assert second["stopped_at"] == "b"
+    rows = {row["name"]: row for row in second["stages"]}
+    assert rows["a"]["rerun_reason"] == "it was failed in the resumed run" and rows["b"]["rerun_reason"] == "a re-runs"
+    with pytest.raises(ValueError, match="--approve b: it is not in --stages"):
+        run_pipeline(spec, resume=run_dir, stages=stages, approve=["b"], only=["a"])
+    approved = run_pipeline(spec, resume=run_dir, stages=stages, approve=["b"])
+    assert approved["stopped_at"] == "c" and {row["name"]: row for row in approved["stages"]}["b"]["approved"]
+    again = run_pipeline(spec, resume=run_dir, stages=stages, approve=["b", "c"])  # b was approved before: kept
+    assert again["status"] == "succeeded"
+
+
+def test_changed_input_reruns_the_stage_and_old_results_still_load(spec, tmp_path):
+    source = tmp_path / "source.txt"
+    source.write_text("v1")
+    log = []
+
+    def reader(context):
+        log.append("read")
+        context.track(source, context.run_dir / "a" / "out.txt", tmp_path / "absent.txt")
+        return StageResult.succeeded("read")
+
+    stages = [fake("a", "succeeded", log), Stage("read", reader), fake("c", "succeeded", log)]
+    first = run_pipeline(spec, runs_dir=tmp_path / "runs", stages=stages)
+    run_dir = Path(first["run_dir"])
+    inputs = read_result(run_dir / "read" / "result.json").inputs
+    assert inputs == {str(source.resolve()): inputs[str(source.resolve())], str((tmp_path / "absent.txt").resolve()): None}
+
+    run_pipeline(spec, resume=run_dir, stages=stages)
+    assert log == ["a", "read", "c"]  # nothing changed: all reused
+    source.write_text("v2")
+    second = run_pipeline(spec, resume=run_dir, stages=stages)
+    assert log == ["a", "read", "c", "read", "c"]
+    rows = {row["name"]: row for row in second["stages"]}
+    assert rows["read"]["rerun_reason"] == f"input changed since it ran: {source.resolve()}"
+    (tmp_path / "absent.txt").write_text("appeared")
+    run_pipeline(spec, resume=run_dir, stages=stages)
+    assert log[-2:] == ["read", "c"]
+
+    # a result.json written before the inputs field existed still loads and is reused
+    path = run_dir / "read" / "result.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    del data["inputs"]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    assert read_result(path).inputs == {}
+    before = len(log)
+    run_pipeline(spec, resume=run_dir, stages=stages)
+    assert len(log) == before
+
+
+def test_result_left_from_before_an_upstream_rerun_is_not_reused(spec, tmp_path):
+    source = tmp_path / "source.txt"
+    source.write_text("v1")
+    log = []
+
+    def reader(context):
+        log.append("a")
+        context.track(source)
+        return StageResult.succeeded("a")
+
+    stages = [Stage("a", reader), fake("b", "succeeded", log)]
+    first = run_pipeline(spec, runs_dir=tmp_path / "runs", stages=stages)
+    run_dir = Path(first["run_dir"])
+    source.write_text("v2")
+    subset = run_pipeline(spec, resume=run_dir, stages=stages, only=["a"])  # a re-runs; b's old result is stale now
+    assert subset["status"] == "partial" and log == ["a", "b", "a"]
+    full = run_pipeline(spec, resume=run_dir, stages=stages)
+    assert log == ["a", "b", "a", "b"]
+    assert {row["name"]: row for row in full["stages"]}["b"]["rerun_reason"] == "no result in the resumed run"

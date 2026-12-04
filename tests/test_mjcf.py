@@ -222,7 +222,7 @@ def test_collision_mesh_mode_on_a_split_mesh_warns(tmp_path):
 
 def test_actuator_none_and_missing_entries_add_nothing(tmp_path):
     def edit(data):
-        data["actuators"] = {"joints": {"elbow_joint": {"type": "position", "kp": 5.0}, "wrist_joint": {"type": "none"}}}
+        data["actuators"] = {"joints": {"elbow_joint": {"type": "position", "kp": 5.0, "source": "assumed"}, "wrist_joint": {"type": "none"}}}
     result = build(tmp_path, copy_example(tmp_path, edit=edit))
     model = mujoco.MjModel.from_xml_path(str(result.mjcf))
     assert model.nu == 1 and result.metrics["actuators"] == {"elbow_joint": "position"}
@@ -359,6 +359,43 @@ def test_actuator_validation(demo_data, actuator_entry, expected):
     data["actuators"]["default"] = actuator_entry
     errors = validate_data(data)
     assert any(error.startswith(expected) for error in errors), errors
+
+
+PROVENANCE_ERROR = "need a provenance: add source (cad | assumed | measured | calibrated) or sources.<field>"
+
+
+@pytest.mark.parametrize("actuator_entry, expected", [
+    ({"type": "position", "kp": 1.0, "kv": 0.1}, [f"actuators.default: kp, kv {PROVENANCE_ERROR}"]),
+    ({"type": "position", "kp": 1.0, "kv": 0.1, "sources": {"kp": "measured"}}, [f"actuators.default: kv {PROVENANCE_ERROR}"]),
+    ({"type": "velocity", "kv": 0.1, "sources": {"kv": "assumed", "kp": "measured"}},
+     ["actuators.default.sources.kp: names a value this actuator does not set (it sets: kv)"]),
+    ({"type": "motor", "sources": {"kp": "measured"}},
+     ["actuators.default.sources.kp: names a value this actuator does not set (it sets: nothing)"]),
+    ({"type": "position", "kp": 1.0, "source": "guessed"}, ["actuators.default.source: expected one of cad, assumed, measured, calibrated, got 'guessed'"]),
+    ({"type": "position", "kp": 1.0, "sources": {"kp": "datasheet"}}, ["actuators.default.sources.kp: expected one of"]),
+    ({"type": "position", "kp": 1.0, "sources": ["kp"]}, ["actuators.default.sources: expected a mapping", f"actuators.default: kp {PROVENANCE_ERROR}"]),
+    ({"type": "position", "kp": 1.0, "source": "assumed", "note": ""}, ["actuators.default.note: expected a non-empty string"]),
+])
+def test_actuator_gains_need_a_provenance(demo_data, actuator_entry, expected):
+    data = copy.deepcopy(demo_data)
+    data["actuators"]["default"] = actuator_entry
+    errors = validate_data(data)
+    for message in expected:
+        assert any(error.startswith(message) for error in errors), (message, errors)
+    assert len(errors) == len(expected), errors
+
+
+@pytest.mark.parametrize("actuator_entry", [
+    {"type": "position", "kp": 1.0, "kv": 0.1, "sources": {"kp": "measured", "kv": "calibrated"}},
+    {"type": "position", "kp": 1.0, "source": "assumed", "sources": {"kp": "measured"}, "note": "kp from the datasheet"},
+    {"type": "velocity", "kv": 0.1, "source": "cad"},
+    {"type": "motor"},
+    {"type": "none"},
+])
+def test_actuator_gain_provenance_accepted(demo_data, actuator_entry):
+    data = copy.deepcopy(demo_data)
+    data["actuators"]["joints"]["pitch_joint"] = actuator_entry
+    assert validate_data(data) == []
 
 
 def test_meshes_validation(demo_data):

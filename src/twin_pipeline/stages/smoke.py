@@ -357,6 +357,7 @@ def run(context: StageContext) -> StageResult:
 
     # 2. model: joints, limits, gravity
     urdf_path = context.urdf()
+    context.track(urdf_path)
     urdf_model = None
     if urdf_path is not None and urdf_path.exists():
         urdf_model = read_urdf(urdf_path)

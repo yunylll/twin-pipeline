@@ -8,7 +8,7 @@
 
 Integration fixes at the merge: `TwinSpec.limits` applies `zero_offset` for every stage (it was only applied in the mjcf builder, so smoke reported `LIMITS_MISMATCH`); stages can be `always=True` and the report is, so a stopped run still gets its page; the builder uses MuJoCo's `implicitfast` integrator; the demo arm's gains are high enough to hold its pose under gravity, so `twin run` passes end to end on both examples.
 
-Open from phase 1: actuator gains (`kp`, `kv`) have no provenance yet, so the report cannot list them as assumed. URDF `<mimic>` joints: done (joint equality constraints, checked by smoke).
+Open from phase 1: actuator gains (`kp`, `kv`) carry a provenance: done (required, `source` or `sources.<gain>`; the report lists them and counts `assumed` ones). URDF `<mimic>` joints: done (joint equality constraints, checked by smoke).
 
 
 Each piece owns its files. Do not edit another piece's files; if a shared file must change, keep the edit small and additive and say so in the commit message.
@@ -25,9 +25,6 @@ Shared files already set up so A and B do not need to touch them: `pyproject.tom
 
 ## Phase 2 — integration (in progress)
 
-Done: `stages/cad.py` (detect / export / ingest) on solidworks-urdf-tool's CLI, with its `--publish-to` doing the archiving; offline tests against a fake tool (`tests/fake_sw_tool`).
-
-
-- `stages/cad.py`: `detect` (solidworks-urdf-tool `validate-config --model`, no SolidWorks start), `export` (`check` then export through the tool's Python API, reusing the prepared copy), `ingest` (copy the package into `cad.archive`, earlier exports to `history/`).
-- Run on real twins from a private repository that keeps their `twin.yaml`, CAD and calibration; nothing of them comes into this repository.
-- Then: ROS 2 package stage, system identification writing `calibrated` values back.
+- [x] `stages/cad.py` (`detect`, `export`, `ingest`) on `solidworks-urdf-tool`'s CLI, with `--publish-to` doing the archiving and offline tests against a fake tool (`tests/fake_sw_tool`).
+- [ ] Run on real twins from a private repository that keeps their `twin.yaml`, CAD and calibration; nothing of them comes into this repository.
+- [ ] ROS 2 package stage, system identification writing `calibrated` values back.

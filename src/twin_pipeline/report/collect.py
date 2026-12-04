@@ -13,12 +13,11 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import yaml
-
 from ..result import StageResult, read_result
-from ..spec import JOINT_VALUES, TwinSpec
+from ..spec import JOINT_VALUES, SpecError, TwinSpec, read_spec_yaml
 from ..urdf import UrdfModel, read_urdf
 
+GAINS = ("kp", "kv")  # actuator gains; each carries a provenance in twin.yaml
 URDF_ONLY_VALUES = ("effort", "velocity")  # actuator limits CAD does not know; flagged when twin.yaml does not set them
 RUN_NAME = re.compile(r"^(\d{8}-\d{6})(?:-(\d+))?$")
 
@@ -48,6 +47,7 @@ class ReportData:
     overrides: list[dict] = field(default_factory=list)
     urdf_values: list[dict] = field(default_factory=list)
     assumptions: list[dict] = field(default_factory=list)
+    gains: list[dict] = field(default_factory=list)
     home: dict = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
     previous: dict | None = None
@@ -75,6 +75,38 @@ def provenance(spec: TwinSpec, urdf: UrdfModel | None) -> tuple[list[dict], list
     assumptions = [{"id": row.get("id"), "text": row.get("text"), "value": row.get("value"),
                     "source": row.get("source", "unspecified"), "note": row.get("note")} for row in (spec.data.get("assumptions") or [])]
     return overrides, urdf_values, assumptions
+
+
+def is_assumed(row: dict) -> bool:
+    """A provenance row still to be checked: assumed, or no source at all (twin.yaml of an older run)."""
+    return row["source"] in ("assumed", "unspecified")
+
+
+def gains(spec: TwinSpec, urdf: UrdfModel | None) -> list[dict]:
+    """Every actuator gain twin.yaml sets, once per entry: actuators.default and each actuators.joints.<joint>.
+
+    ``joints`` lists the joints an entry drives (for the default: the movable URDF joints without an entry
+    of their own and not following another through a mimic), or None when the URDF is not known.
+    """
+    section = spec.section("actuators")
+    entries = {joint: entry for joint, entry in (section.get("joints") or {}).items() if isinstance(entry, dict)}
+    rows = []
+    default = section.get("default")
+    if isinstance(default, dict):
+        users = None
+        if urdf is not None:
+            users = [name for name, item in urdf.joints.items() if item.movable and item.mimic is None and name not in entries]
+        rows += _gain_rows("default", default, users)
+    for joint, entry in entries.items():
+        rows += _gain_rows(joint, entry, [joint])
+    return rows
+
+
+def _gain_rows(entry_name: str, entry: dict, joints: list[str] | None) -> list[dict]:
+    sources = entry.get("sources") if isinstance(entry.get("sources"), dict) else {}
+    return [{"entry": entry_name, "type": entry.get("type"), "field": name, "value": entry[name],
+             "source": sources.get(name, entry.get("source")) or "unspecified", "note": entry.get("note"), "joints": joints}
+            for name in GAINS if name in entry]
 
 
 def _read_json(path: Path) -> dict | None:
@@ -108,8 +140,13 @@ def previous_run(run_dir: Path) -> Path | None:
     return max(earlier, key=_run_key) if earlier else None
 
 
-def _flat_provenance(overrides, assumptions) -> dict:
+def _gain_key(row: dict) -> str:
+    return f"actuators.default.{row['field']}" if row["entry"] == "default" else f"actuators.joints.{row['entry']}.{row['field']}"
+
+
+def _flat_provenance(overrides, assumptions, gain_rows=()) -> dict:
     rows = {f"joints.{row['joint']}.{row['field']}": (row["value"], row["source"]) for row in overrides}
+    rows.update({_gain_key(row): (row["value"], row["source"]) for row in gain_rows})
     rows.update({f"assumptions.{row['id']}": (row.get("value"), row["source"]) for row in assumptions})
     return rows
 
@@ -139,12 +176,14 @@ def compare(data: ReportData, previous_dir: Path) -> dict:
     old_spec = previous_dir / "twin.yaml"
     if old_spec.exists():
         try:
-            old_data = yaml.safe_load(old_spec.read_text(encoding="utf-8")) or {}
-            old_overrides, _, old_assumptions = provenance(TwinSpec(old_spec, old_data), None)
-        except (OSError, yaml.YAMLError, AttributeError, TypeError):
-            old_overrides, old_assumptions = [], []
-        before = _flat_provenance(old_overrides, old_assumptions)
-        now = _flat_provenance([{**row, "urdf": None} for row in data.overrides], data.assumptions)
+            old_data = read_spec_yaml(old_spec) or {}
+            old_spec_data = TwinSpec(old_spec, old_data)
+            old_overrides, _, old_assumptions = provenance(old_spec_data, None)
+            old_gains = gains(old_spec_data, None)
+        except (SpecError, AttributeError, TypeError):
+            old_overrides, old_assumptions, old_gains = [], [], []
+        before = _flat_provenance(old_overrides, old_assumptions, old_gains)
+        now = _flat_provenance([{**row, "urdf": None} for row in data.overrides], data.assumptions, data.gains)
         for key in sorted(set(before) | set(now)):
             if before.get(key) != now.get(key):
                 values.append({"key": key, "before": before.get(key), "now": now.get(key)})
@@ -165,6 +204,7 @@ def _fill(data: ReportData, spec: TwinSpec | None, urdf_path: Path | None):
     else:
         data.notes.append("no URDF found: URDF values are not shown")
     data.overrides, data.urdf_values, data.assumptions = provenance(spec, urdf)
+    data.gains = gains(spec, urdf)
     data.home = dict(spec.data.get("home") or {})
     earlier = previous_run(data.run_dir)
     if earlier is not None:
@@ -213,11 +253,11 @@ def from_run_dir(run_dir: Path, report_dir: Path | None = None, title: str | Non
     copy = run_dir / "twin.yaml"
     if copy.exists():
         try:
-            spec_data = yaml.safe_load(copy.read_text(encoding="utf-8")) or {}
+            spec_data = read_spec_yaml(copy) or {}
             # relative paths in twin.yaml are relative to the original file, not to the copy in the run
             original = Path(summary.get("spec_path") or copy)
             spec = TwinSpec(original if original.exists() else copy, spec_data)
-        except (OSError, yaml.YAMLError):
+        except SpecError:
             spec = None
     urdf_path = None
     ingest = next((row.result for row in rows if row.name == "ingest" and row.result is not None and row.result.passed), None)

@@ -40,6 +40,48 @@ def test_example_is_valid():
     assert spec.limits("pitch_joint", read_urdf(spec.urdf_path)) == (-1.57, 1.57)
 
 
+@pytest.mark.parametrize(("yaml_text", "key", "lines"), [
+    ("home: {}\nother: 0\n'home': {}\n", "home", "1 and 3"),
+    ("joints:\n  hinge:\n    effort: 1\n    effort: 2\n", "effort", "3 and 4"),
+    ("assumptions: [{id: first, id: second}]\n", "id", "1 and 1"),
+    ("&key home: {}\nother: 0\n*key: {}\n", "home", "1 and 3"),
+    ("? !!str {=: home}\n: {}\nhome: {}\n", "home", "1 and 3"),
+    ("home: {<<: {hinge: 0, hinge: 1}}\n", "hinge", "1 and 1"),
+    ("home:\n  <<: {first: 0}\n  <<: {second: 0}\n", "'<<'", "2 and 3"),
+])
+def test_duplicate_yaml_keys(tmp_path, yaml_text, key, lines):
+    path = tmp_path / "twin.yaml"
+    path.write_text(yaml_text, encoding="utf-8")
+    with pytest.raises(SpecError) as caught:
+        load_spec(path)
+    assert caught.value.path == path
+    assert f"{key}: key given twice (lines {lines})" in caught.value.errors[0]
+
+
+def test_yaml_merge_preserves_explicit_overrides(tmp_path):
+    path = tmp_path / "twin.yaml"
+    path.write_text(
+        "schema_version: 1\nrobot: demo\nurdf: demo.urdf\n"
+        "joints:\n  first: &defaults {effort: 1, source: assumed}\n"
+        "  second: &merged {<<: *defaults, effort: 2}\n  third: {<<: *merged, effort: 3}\n",
+        encoding="utf-8",
+    )
+    spec = load_spec(path)
+    assert spec.joint_override("second") == {"effort": 2, "source": "assumed"}
+    assert spec.joint_override("third") == {"effort": 3, "source": "assumed"}
+
+
+def test_report_handles_a_run_copy_with_duplicate_keys(tmp_path):
+    from twin_pipeline.report.collect import from_run_dir
+
+    (tmp_path / "run.json").write_text('{"robot": "demo", "status": "failed"}', encoding="utf-8")
+    (tmp_path / "twin.yaml").write_text("robot: demo\nhome: {}\nhome: invalid\n", encoding="utf-8")
+    report = from_run_dir(tmp_path)
+    assert report.robot == "demo"
+    assert report.status == "failed"
+    assert report.notes == ["twin.yaml could not be read: no provenance table"]
+
+
 def test_unknown_top_level_key(data):
     data["colision"] = {}
     assert any("unknown key(s) 'colision'" in e for e in validate_data(data))
@@ -92,7 +134,7 @@ def test_urdf_cross_check(tmp_path, data):
     data["joints"]["yaw_joint"] = {"lower": -1.0, "source": "assumed"}
     data["home"]["elbow_joint"] = 2.2
     data["home"]["tool_joint"] = 0.0
-    data["actuators"]["joints"]["tool_joint"] = {"type": "position", "kp": 1.0}
+    data["actuators"]["joints"]["tool_joint"] = {"type": "position", "kp": 1.0, "source": "assumed"}
     errors = errors_of(tmp_path, data)
     assert any("joints.elbo_joint: no joint 'elbo_joint' in the URDF; did you mean elbow_joint" in e for e in errors)
     assert any("joints.yaw_joint: the URDF joint is continuous" in e for e in errors)
@@ -105,6 +147,37 @@ def test_missing_urdf_is_not_cross_checked_yet(tmp_path, data):
     data["urdf"] = "urdf/not_exported_yet.urdf"
     spec = load_spec(write(tmp_path, data))
     assert not spec.urdf_path.exists()
+
+
+def test_malformed_urdf_xml(tmp_path, data):
+    path = write(tmp_path, data)
+    urdf = path.parent / data["urdf"]
+    urdf.write_text("<robot", encoding="utf-8")
+    with pytest.raises(SpecError) as caught:
+        load_spec(path)
+    assert caught.value.path == path
+    assert str(urdf) in caught.value.errors[0]
+    assert "line 1, column 0" in caught.value.errors[0]
+
+
+@pytest.mark.parametrize(("joint_xml", "message"), [
+    ('<child link="tip"/>', '<parent> is missing'),
+    ('<parent link="base"/>', '<child> is missing'),
+    ('<parent/><child link="tip"/>', '<parent>: expected a non-empty link attribute, got None'),
+    ('<parent link="base"/><child link="tip"/><limit lower="low"/>', "<limit> lower: expected a number, got 'low'"),
+    ('<parent link="base"/><child link="tip"/><mimic multiplier="bad"/>', "<mimic> multiplier: expected a number, got 'bad'"),
+])
+def test_bad_urdf_joint(tmp_path, data, joint_xml, message):
+    path = write(tmp_path, data)
+    urdf = path.parent / data["urdf"]
+    urdf.write_text(f'<robot><joint name="hinge" type="revolute">{joint_xml}</joint></robot>', encoding="utf-8")
+    with pytest.raises(ValueError) as caught:
+        read_urdf(urdf)
+    assert "URDF joint 'hinge'" in str(caught.value)
+    assert message in str(caught.value)
+    with pytest.raises(SpecError) as spec_error:
+        load_spec(path)
+    assert spec_error.value.errors == [f"urdf: {urdf}: {caught.value}"]
 
 
 def test_zero_offset_shifts_urdf_limits_only(data):
