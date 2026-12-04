@@ -21,6 +21,7 @@ A stage is a `Stage(name, run, description, always=False)` in `src/twin_pipeline
 - `output(stage, key)` — a file an earlier stage of this run produced, or `None` if that stage did not pass
 - `urdf()` — the URDF to use: `ingest`'s output, else `twin.yaml`'s `urdf`
 - `rel(path)` — how to store a path in `outputs` (relative to the run when inside it)
+- `track(*paths)` — record files outside the run that the stage read (hashed when called; files inside the run and `None` are ignored, a missing file is recorded as `null`). The runner copies them into the result's `inputs`; a resumed run reuses the result only while they are unchanged. Track every file whose content decides the result (the URDF, meshes, CAD files), not the run's own files: the stage that wrote those tracks its own inputs
 - `options` — `key=value` pairs from `twin run --option`
 
 ## result.json
@@ -38,6 +39,7 @@ A stage is a `Stage(name, run, description, always=False)` in `src/twin_pipeline
   "warnings": [],
   "errors": [],
   "review": [],
+  "inputs": {"/path/to/twin/urdf/robot.urdf": "<sha256>", "/path/to/twin/meshes/base.stl": "<sha256>"},
   "approved": false,
   "approved_at": null,
   "started_at": "...", "finished_at": "...", "duration_seconds": 0.4
@@ -53,6 +55,8 @@ A stage is a `Stage(name, run, description, always=False)` in `src/twin_pipeline
 | `skipped` | did not run; `applicable: false` = nothing to do for this twin, `true` = should have run but could not | no |
 
 `passed` is set by the runner only: true for `succeeded`, and for `needs_review` after `--approve`.
+
+`inputs` is `{absolute path: sha256}` of the files outside the run the stage read (`null` for one that was missing), filled from `context.track`. It is optional: a result.json written before it existed loads with `{}` and is reused on resume as before. Which stages record what: `detect` the CAD model and `cad.config`; `ingest` the archived URDF; `mjcf` the URDF and every mesh file it references; `smoke` the URDF it compares against (its MJCF is inside the run, covered by `mjcf`). `export` records nothing: it acts on detect's decision, so a changed model re-runs detect and everything after it.
 
 Use the factories: `StageResult.succeeded/failed/skipped/needs_review(...)`.
 
@@ -93,4 +97,12 @@ The report stage is declared `always=True`: it runs even after a failed or unapp
 
 ## Resume and approve
 
-`twin run twin.yaml --resume <run_dir> [--approve <stage>]` keeps every stage that passed until the first one that did not, approves the named `needs_review` stages, and re-runs from there; once a stage re-runs, every later stage re-runs too. Resume is refused if `twin.yaml` changed since the run started. `--approve` is only accepted with `--resume`, so a stage can only be approved after its review items were written.
+`twin run twin.yaml --resume <run_dir> [--approve <stage>]` continues an existing run. Resume is refused if `twin.yaml` changed since the run started. Before anything runs, every stage is planned in order:
+
+- **reused** (`"reused": true` in run.json) when it passed, or was skipped as not applicable (`applicable: false`, e.g. the CAD stages of a twin without a `cad` section), and no earlier stage re-runs or was approved, and every file in its `inputs` still has the recorded sha256;
+- **approved** when it is named in `--approve`: its result gets `passed`, `approved` and `approved_at` and is kept;
+- **re-run** otherwise, from the first stage that cannot be reused; once a stage re-runs or is approved, every later stage re-runs too (an approval changes what later stages see). Each re-run stage's entry in run.json carries `rerun_reason`: `no result in the resumed run`, `it was failed in the resumed run`, `it was needs_review in the resumed run and is not approved`, `input changed since it ran: <path>`, `<stage> re-runs` or `<stage> was approved`.
+
+`--approve` is only accepted with `--resume`, so a stage can only be approved after its review items were written, and it is refused (an error, exit 1, nothing runs and nothing is written) unless the stage will really be approved: it must have a result in that run with status `needs_review`, be in `--stages` when that is given, its inputs must be unchanged, and no earlier stage may re-run. When an earlier stage re-runs, the stage would produce new review items; resume without `--approve`, then approve the new result. Naming a stage that was approved before is accepted and keeps it.
+
+A result.json of a stage that run.json lists as `not_run` (left from an earlier invocation, before an upstream stage ran again, e.g. outside `--stages`) is not reused.

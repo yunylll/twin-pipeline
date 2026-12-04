@@ -115,6 +115,7 @@ def run(context: StageContext) -> StageResult:
         build = build_mjcf(context.spec, urdf, context.stage_dir)
     except BuildError as error:
         return StageResult.failed("mjcf", error.code, error.message, errors=error.rows())
+    context.track(*build.inputs)
     return StageResult.succeeded("mjcf", outputs={"mjcf": context.rel(build.mjcf), "assets": context.rel(build.assets)},
                                  metrics=build.metrics, warnings=build.warnings)
 

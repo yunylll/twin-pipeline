@@ -49,6 +49,7 @@ class Build:
     assets: Path
     metrics: dict = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
+    inputs: list[Path] = field(default_factory=list)  # the files read: the URDF and every mesh file it references
 
 
 @dataclass
@@ -420,4 +421,6 @@ def build_mjcf(spec: TwinSpec, urdf_path: Path, out_dir: Path) -> Build:
         "collision_links": dict(collision_links), "actuators": actuated, "fixed_frames": fixed_frames,
         "neq": saved.neq, "mimic": mimics,
     }
-    return Build(mjcf=path, assets=assets, metrics=metrics, warnings=warnings)
+    inputs = [urdf_path] + sorted({item.path for geometry in links.values() for item in geometry.visual + geometry.collision
+                                   if item.kind == "mesh"})
+    return Build(mjcf=path, assets=assets, metrics=metrics, warnings=warnings, inputs=inputs)
